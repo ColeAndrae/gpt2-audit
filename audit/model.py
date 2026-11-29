@@ -38,7 +38,7 @@ def layer_norm(x, layer, block):
     return ln * weight + bias
 
 
-def attn(x, block, target_head=None, replacement_head=None, cache=None):
+def attn(x, block, target_head=None, replacement_head=None, cache=None, all=False):
 
     B, T, C = x.shape
     H = config.n_head
@@ -61,10 +61,14 @@ def attn(x, block, target_head=None, replacement_head=None, cache=None):
 
     out = scores @ V
 
-    if target_head is not None and cache is not None:
-        cache[(block, target_head)] = out[:,target_head,:,:].clone()
+    if (cache is not None) and all:
+        for head in range(12):
+            cache[(block, head)] = out[:,head,:,:].sum(1).clone()
 
-    if target_head is not None and replacement_head is not None:
+    if (target_head is not None) and (cache is not None) and (not all):
+        cache[(block, target_head)] = out[:,target_head,:,:].clone()
+        
+    if (target_head is not None) and (replacement_head is not None) and (not all):
         out[:,target_head,:,:] = replacement_head
 
     out = out.transpose(1, 2).reshape(B, T, C)
@@ -89,22 +93,22 @@ def mlp(x, block):
     return fc_out @ proj_weight + proj_bias
 
 
-def block(x, b, target_head=None, replacement_head=None, cache=None):
+def block(x, b, target_head=None, replacement_head=None, cache=None, all=False):
 
     ln_1_out = layer_norm(x, 1, b)
-    attn_out = x + attn(ln_1_out, b, target_head, replacement_head, cache)
+    attn_out = x + attn(ln_1_out, b, target_head, replacement_head, cache, all)
     ln_2_out = layer_norm(attn_out, 2, b)
 
     return attn_out + mlp(ln_2_out, b)
 
 
-def forward(x, target_block=None, target_head=None, replacement_head=None, cache=None):
+def forward(x, target_block=None, target_head=None, replacement_head=None, cache=None, all=False):
 
     x = embed(x)
 
     for b in range(config.n_layer):
-        if b == target_block:
-            x = block(x, b, target_head, replacement_head, cache)
+        if b == target_block or all:
+            x = block(x, b, target_head, replacement_head, cache, all)
         else:
             x = block(x, b)
 
@@ -113,3 +117,8 @@ def forward(x, target_block=None, target_head=None, replacement_head=None, cache
     out = x @ model.transformer.wte.weight.T
 
     return out
+
+
+def loss(logits, ids):
+
+    return F.cross_entropy(logits[:, :-1].transpose(-1, -2), ids[:, 1:])
